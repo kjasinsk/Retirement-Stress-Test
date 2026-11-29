@@ -35,6 +35,49 @@ if not (WWW / "plotly.min.js").exists():
     (WWW / "plotly.min.js").write_text(plotly.offline.get_plotlyjs(), encoding="utf-8")
 
 
+CHAT_GREETING = ("Hi! Try asking: **What if I retire 2 years later?**, **What if I put 80% in stocks?**, "
+                 "**What if markets are worse than history?** or **What if I wait until 70 for Social Security?**")
+CHAT_LABELS = {"age": "Current age", "retire_age": "Retire at", "savings": "Savings today",
+               "contribution": "Saving per year", "spending": "Yearly spending", "ss": "Social Security at 67",
+               "ss_age": "Social Security starts at", "stocks": "Stocks", "target": "Target chance of success",
+               "haircut": "Worse future (stock return cut)", "tax": "Tax rate", "flex": "Flexible spending cut",
+               "scenario": "Market returns"}
+MONEY_INPUTS = {"savings", "contribution", "spending", "ss"}
+PCT_INPUTS = {"stocks", "target", "tax", "flex"}
+
+
+def show_value(key, value):
+    """How an input value is written in the chat (Python formats it, not the AI)."""
+    if key == "scenario":
+        return llm_helpers.SCENARIOS.get(value, str(value))
+    if key in MONEY_INPUTS:
+        return f"${value:,.0f}"
+    if key in PCT_INPUTS:
+        return f"{value:g}%"
+    if key == "haircut":
+        return f"{value:g} points a year"
+    return f"{value:g}"
+
+
+def chat_results(before, after, changes, previous, header="New results from the model"):
+    """Markdown with the model's numbers before and after the change, written by Python."""
+    lines = []
+    if changes:
+        lines.append("**Changed:** " + "; ".join(
+            f"{CHAT_LABELS[k]} {show_value(k, previous[k])} \u2192 {show_value(k, v)}" for k, v in changes.items()))
+    def row(label, key, fmt):
+        now = fmt(after[key])
+        was = f" (was {fmt(before[key])})" if before is not None and fmt(before[key]) != now else ""
+        return f"- {label}: **{now}**{was}"
+    money = lambda x: f"${x:,.0f}"                                    # noqa: E731
+    lines += [f"**{header}:**",
+              row(f"Chance the money lasts to {END_AGE}", "success", lambda x: f"{x:.1%}"),
+              row("Highest safe yearly spending", "safe", money),
+              row(f"Left at {END_AGE} in a bad future", "p10", money),
+              row(f"Left at {END_AGE} in a typical future", "p50", money)]
+    return "\n\n".join(lines[:-4]) + "\n" + "\n".join(lines[-4:])
+
+
 def chart(fig, height=330):
     """Plotly figure -> HTML that Shiny inserts into the page (hover shows exact values)."""
     fig.update_layout(height=height, margin=dict(l=55, r=20, t=10, b=45), template="simple_white",
@@ -97,6 +140,12 @@ app_ui = ui.page_sidebar(
     ),
     ui.navset_card_underline(
         ui.nav_panel("Wealth over time", ui.output_ui("fan")),
+        ui.nav_panel("Ask about your plan",
+                     ui.p("Ask a what-if question in plain English. The AI picks which inputs to change, the model "
+                          "reruns, and the new numbers come straight from the model (the AI never does math). "
+                          "The inputs on the left change too, so every tab updates.", class_="msg-note"),
+                     ui.chat_ui("planchat", messages=[CHAT_GREETING], height="430px",
+                                placeholder="e.g. What if I retire at 65 and spend $5k less?")),
         ui.nav_panel("Range of outcomes",
                      ui.input_radio_buttons("hist_when", None, {"end": "Money left at age 95",
                                                                 "retire": "Money at retirement"},
@@ -134,6 +183,9 @@ app_ui = ui.page_sidebar(
             "- **Highest safe spending:** binary search for the most the client can spend with at least the target chance.\n"
             "- **AI:** reads the description into inputs and writes the summary from numbers Python formatted. "
             "It never does math, and every number in its summary is checked.\n"
+            "- **Ask about your plan (chat):** the AI only chooses which inputs to change. Python checks each change "
+            "(known input, allowed range), updates the inputs, reruns the model and writes every result number. "
+            "If the AI's own sentence contains a number that is not from the client or the inputs, it is replaced.\n"
             "- **Taxes:** one flat rate on money taken out of savings (the withdrawal is grossed up so the client still "
             "gets their spending after tax). Real taxes depend on account type and state."))),
     ui.card(ui.card_header("Client summary"),
@@ -203,8 +255,10 @@ def server(input, output, session):
         return ui.div(*items) if items else None
 
     # ---- the model (runs on the button, and once at start) ----
+    chat_rerun = reactive.value(0)                                # the chat reruns the model without the button
+
     @reactive.calc
-    @reactive.event(input.run, ignore_none=False)
+    @reactive.event(input.run, chat_rerun, ignore_none=False)
     def sim():
         req(not checks()[0])                                      # don't run on impossible inputs
         plan = current_plan()
@@ -477,6 +531,91 @@ def server(input, output, session):
         return ui.div(ui.HTML(plans_table(plans).to_html(index=False, classes="table table-sm plans-table", border=0)),
                       chart(fig, height=320),
                       ui.p("Solid lines: typical future. Dotted: bad future (10th percentile).", class_="msg-note"))
+
+    # ---- AI chat: "what if ...?" -> the AI picks input changes -> Python checks them and reruns the model ----
+    chat = ui.Chat(id="planchat")
+    chat_log = []                                                 # short memory of this chat for the AI
+    chat_wait = reactive.value(None)                              # changes sent to the inputs, waiting to arrive
+    chat_report = reactive.value(None)                            # waiting for the rerun to finish
+
+    def chat_inputs():
+        vals = {k: getattr(input, k)() for k in llm_helpers.CHAT_FIELDS}
+        vals["scenario"] = input.scenario()
+        return vals
+
+    def apply_change(key, value):
+        if key == "scenario":
+            ui.update_radio_buttons("scenario", selected=value)
+        elif key in ("stocks", "target", "haircut", "tax", "flex"):
+            ui.update_slider(key, value=value)
+        else:
+            ui.update_numeric(key, value=value)
+
+    @chat.on_user_submit
+    async def _chat(user_input: str):
+        with reactive.isolate():
+            current = chat_inputs()
+            try:
+                before = sim()
+            except Exception:                                     # inputs currently invalid: no "before" numbers
+                before = None
+        try:
+            answer = llm_helpers.chat_turn(user_input, current, chat_log)
+        except Exception as e:                                    # no key, no network, bad JSON ...
+            await chat.append_message(f"The AI could not answer ({type(e).__name__}). You can still change the "
+                                      "inputs on the left and press Run stress test.")
+            return
+        changes, notes = llm_helpers.clean_changes(answer["changes"], current)
+        reply = answer["reply"] or "Here is what the model says."
+        # the reply may only repeat numbers the client typed or the inputs hold; results come from Python
+        allowed = {"message": user_input, **current, **changes}
+        if llm_helpers.check_numbers(reply, allowed):
+            reply = "I updated the inputs you asked about." if changes else "Here is what the model shows now."
+        chat_log.append(f"client: {user_input} -> changed {changes or 'nothing'}")
+        if notes:
+            labels = {**{f"{k}:": f"{v}:" for k, v in CHAT_LABELS.items()},
+                      **{f"'{k}'": f"'{v}'" for k, v in CHAT_LABELS.items()}}
+            notes = [next((n.replace(k, v, 1) for k, v in labels.items()
+                           if (n.startswith(k) if k.endswith(":") else k in n)), n)
+                     for n in notes]                              # plain labels instead of input ids
+            reply += "\n\n*Note: " + "; ".join(notes) + ".*"
+        if not changes:
+            msg = reply if before is None else reply + "\n\n" + chat_results(None, before, {}, current,
+                                                                                 header="Current results")
+            await chat.append_message(msg)
+            return
+        for key, value in changes.items():
+            apply_change(key, value)
+        chat_wait.set({"changes": changes, "previous": current, "before": before, "reply": reply})
+
+    @reactive.effect
+    async def _chat_inputs_arrived():
+        wait = chat_wait()
+        if wait is None:
+            return
+        now = chat_inputs()
+        if any(str(now[k]) != str(v) and not (isinstance(v, (int, float)) and now[k] is not None
+                                              and float(now[k]) == float(v)) for k, v in wait["changes"].items()):
+            return                                                # the new values have not reached the server yet
+        chat_wait.set(None)
+        errors = checks()[0]
+        if errors:
+            await chat.append_message(wait["reply"] + "\n\nThe model cannot run with these inputs: "
+                                      + " ".join(errors))
+            return
+        chat_report.set(wait)
+        chat_rerun.set(chat_rerun() + 1)
+
+    @reactive.effect
+    async def _chat_rerun_done():
+        r = sim()
+        with reactive.isolate():
+            wait = chat_report()
+        if wait is None:
+            return
+        chat_report.set(None)
+        await chat.append_message(wait["reply"] + "\n\n" + chat_results(wait["before"], r, wait["changes"],
+                                                                          wait["previous"]))
 
     # ---- AI summary from Python-formatted numbers, then a number check ----
     @reactive.effect

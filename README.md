@@ -11,20 +11,20 @@ The app runs 25,000 possible market futures, built from real 1928-2025 stock, bo
 
 A **market returns** switch lets you use either the real 1928-2025 history or **J.P. Morgan Asset Management's 2027 Long-Term Capital Market Assumptions** (U.S. large-cap stocks 7.5%, U.S. intermediate Treasuries 4.6% a year over 10-15 years). With the forecast, every historical year is moved by the same amount so the long-run averages match, while the real crashes and swings stay. The numbers are in `LTCMA` at the top of `stress.py`, so they are easy to update each October.
 
-An LLM (LangChain + Groq) does two jobs. It turns a plain-English description into the model inputs, and it writes a client summary. **The LLM never does math**: every number in its summary is checked against the model.
+An LLM (LangChain + Groq) does three jobs. It turns a plain-English description into the model inputs, it writes a client summary, and it powers the **"Ask about your plan" chat** (Shiny's built-in chat component): the client asks a what-if question ("What if I retire at 65?"), the AI picks which inputs to change, Python checks those changes and reruns the model, and the chat shows the new results next to the old ones. **The LLM never does math**: every number in its summary is checked against the model, and every number in the chat results is written by Python.
 
 ## What's in the folder
 
 | File | What it does |
 |---|---|
-| `app.py` | The Shiny app: inputs, AI fill, results, 4 chart/table tabs, AI summary, client report download |
+| `app.py` | The Shiny app: inputs, AI fill, results, chart/table tabs, "Ask about your plan" chat, AI summary, client report download |
 | `stress.py` | Simulation engine: saving years + retirement years, tax rate, "worse future", input checks |
 | `simulate.py` | The original Monte Carlo model from Problem 5 (block bootstrap + binary search) |
 | `report.py` | Shared results helpers and the downloadable client report |
-| `llm_helpers.py` | The two LLM jobs (parse inputs, write summary) and the number check |
+| `llm_helpers.py` | The three LLM jobs (parse inputs, write summary, chat turn), the chat guardrail (`clean_changes`) and the number check |
 | `data_pull.py` | Downloads Damodaran returns + CPI inflation (FRED, BLS backup) into `market_history.csv` |
 | `market_history.csv` | Cleaned data, 1928-2025 (so the app never depends on a live download) |
-| `verify.py` | 20 model checks: hand calculation, sanity, Trinity Study, seed stability, history backtests, app engine, J.P. Morgan forecast |
+| `verify.py` | 21 model checks: hand calculation, sanity, Trinity Study, seed stability, history backtests, app engine, J.P. Morgan forecast, chat guardrail |
 | `eval_ai.py` | AI tests: 20 descriptions with known answers, 20 summaries checked number by number |
 | `www/plotly.min.js` | Chart library served locally (charts work offline) |
 

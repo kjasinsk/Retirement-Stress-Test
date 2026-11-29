@@ -142,6 +142,18 @@ p_jpm = app_success(make_paths(fh, 37, n_paths=10_000, seed=42), **saver)
 check("Lower forecast returns lower the chance of success", p_jpm < p_hist,
       f"same client: {p_hist:.1%} on history vs. {p_jpm:.1%} on the J.P. Morgan forecast")
 
+# 8. Chat guardrail: the AI's requested input changes are checked before the model reruns
+from llm_helpers import clean_changes, check_numbers
+now = dict(age=58, retire_age=63, savings=900_000, contribution=20_000, spending=55_000, ss=24_000, ss_age=67,
+           stocks=60, target=85, haircut=0.0, tax=0, flex=0, scenario="history")
+got, notes = clean_changes({"retire_age": 65, "spending": "50,000", "stocks": 83, "ss_age": 75, "foo": 1,
+                            "scenario": "ltcma", "savings": 900_000}, now)
+want = {"retire_age": 65, "spending": 50_000, "stocks": 85, "ss_age": 70, "scenario": "ltcma"}
+young, _ = clean_changes({"age": 70, "retire_age": 60}, now)
+check("Chat: AI input changes are checked and kept in range", got == want and young["retire_age"] == 70
+      and len(notes) == 3 and check_numbers("Your chance is now 97%.", {"retire_age": 65}) == [97.0],
+      f"{len(want)} valid changes kept, unknown input dropped, out-of-range values fixed; made-up numbers caught")
+
 # Record the example client's headline numbers too
 p60 = success_rate(1_200_000, 60_000, 0.6, stocks, bonds, infl, social_security=24_000)
 best = max_safe_spending(1_200_000, 0.6, stocks, bonds, infl, social_security=24_000)
