@@ -13,6 +13,14 @@ A **market returns** switch lets you use either the real 1928-2025 history or **
 
 An LLM (LangChain + Groq) does three jobs. It turns a plain-English description into the model inputs, it writes a client summary, and it powers the **"Ask about your plan" chat** (Shiny's built-in chat component): the client asks a what-if question ("What if I retire at 65?"), the AI picks which inputs to change, Python checks those changes and reruns the model, and the chat shows the new results next to the old ones. **The LLM never does math**: every number in its summary is checked against the model, and every number in the chat results is written by Python.
 
+## Response to feedback on the proof of concept
+
+| Professor's comment | What the final app does |
+|---|---|
+| Does the model account for savings between the current age and retirement age? | Yes. **Saving per year until retirement** is added at the start of every year before retiring (rising with inflation) and grows with the same market paths. The **Total put in before retiring** card shows the total and the typical balance at retirement. Example check: a 45-year-old with $600K who retires at 65 goes from a 91% chance of success saving $0 a year to 99% saving $20K a year. |
+| Show histograms of the simulated outcomes so users can see the probabilities. | The **Range of outcomes** tab is a histogram of all 25,000 futures, in % of futures, for either **money left at 95** (futures that ran out shown in red) or **money at retirement**. The 10th, 50th and 90th percentiles are marked, and a line under the chart states the chances in words, e.g. "3% run out of money before 95 · 79% have at least $1M". |
+| Let users adjust the input years (e.g., only 1950+) to see how assumptions about the future change the answer. | The **Historical years to draw from** slider picks any window from 1928 to 2025 (at least 10 years). All 25,000 futures are rebuilt from those years only, and the subtitle names the window used. The **J.P. Morgan 2027 forecast** switch and the **worse future** slider are two more ways to test a different future. |
+
 ## What's in the folder
 
 | File | What it does |

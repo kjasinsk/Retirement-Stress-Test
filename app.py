@@ -366,7 +366,15 @@ def server(input, output, session):
         fig.update_xaxes(title=f"{label}, $ millions in today's dollars",
                          rangemode="tozero" if start == 0 else "normal")
         fig.update_yaxes(title="Share of the 25,000 futures (%)", range=[0, top * 1.08])
-        return ui.div(chart(fig, height=360),
+        # The chances in words, so nobody has to add up bars (professor's feedback: let users see the probabilities)
+        odds = []
+        if input.hist_when() == "end":
+            odds.append(f"<b>{broke.mean():.0%}</b> run out of money before {END_AGE}")
+        for t in (500_000, 1_000_000, 2_000_000):
+            odds.append(f"<b>{(values >= t).mean():.0%}</b> have at least ${t / 1e6:g}M")
+        odds_line = ui.p(ui.HTML(f"Chances across the {n_paths:,} futures for {label.lower()}, in today's dollars: "
+                                 + " · ".join(odds) + "."), class_="msg-note")
+        return ui.div(chart(fig, height=360), odds_line,
                       ui.p(f"Each bar counts how many of the {n_paths:,} market futures end in that range. "
                            f"The last bar groups the top 1% (${edges[-2] / 1e6:.2f}M or more).", class_="msg-note"))
 
