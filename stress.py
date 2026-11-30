@@ -11,6 +11,10 @@ Same rules as simulate.py, plus the years before retirement:
   * optional Social Security claiming age (62-70): the benefit is entered at full retirement age (67) and moved up
     or down with the SSA rules; checks received before retiring are added to savings
   * optional flexible spending: after a year when the portfolio lost money, spend flex_cut % less the next year
+  * optional glide path: the stock share moves in a straight line from stock_share today to stock_share_end at
+    retirement, then stays there (stock_share_end=None keeps one mix for life)
+  * optional one-time events: (age, amount in today's dollars) pairs, + for money in (house sale, inheritance),
+    - for money out (college, a new roof); applied at the start of that year, grown with inflation, not taxed
 """
 import numpy as np
 import pandas as pd
@@ -69,7 +73,7 @@ def make_paths(history, years, n_paths=25_000, seed=42, stock_haircut=0.0):
 
 
 def run_plan(paths, current_age, retire_age, savings, contribution, spending, social_security, stock_share,
-             tax_rate=0.0, ss_age=None, flex_cut=0.0):
+             tax_rate=0.0, ss_age=None, flex_cut=0.0, stock_share_end=None, events=()):
     """Year-by-year balances in today's dollars (paths x years+1), and the age money ran out (NaN = never).
     ss_age=None: Social Security starts at retirement at the amount entered (the original rule).
     ss_age=62..70: social_security is the benefit at 67, adjusted with ss_factor, starting at ss_age."""
@@ -84,8 +88,15 @@ def run_plan(paths, current_age, retire_age, savings, contribution, spending, so
     deflator = np.ones(n)
     ran_out_age = np.full(n, np.nan)
     real = [bal.copy()]
+    events = [(int(a), float(x)) for a, x in (events or ()) if x]
     for t in range(years):
         age = current_age + t
+        for event_age, amount in events:                         # one-time money in (+) or out (-), today's $
+            if event_age == age:
+                bal = bal + amount * deflator
+                broke = (bal <= 0) & np.isnan(ran_out_age)
+                ran_out_age[broke] = age
+                bal = np.maximum(bal, 0)
         if age < retire_age:
             bal = bal + add + (ss if age >= ss_start else 0.0)   # early Social Security checks are saved
         else:
@@ -96,7 +107,8 @@ def run_plan(paths, current_age, retire_age, savings, contribution, spending, so
             broke = (bal <= 0) & np.isnan(ran_out_age)
             ran_out_age[broke] = age
             bal = np.maximum(bal, 0)
-        growth = stock_share * stocks[:, t] + (1 - stock_share) * bonds[:, t] - FEE
+        share = glide_share(stock_share, stock_share_end, current_age, retire_age, age)
+        growth = share * stocks[:, t] + (1 - share) * bonds[:, t] - FEE
         down_last_year = growth < 0
         bal = bal * (1 + growth)
         add = add * (1 + infl[:, t])
@@ -105,6 +117,15 @@ def run_plan(paths, current_age, retire_age, savings, contribution, spending, so
         deflator *= 1 + infl[:, t]
         real.append(bal / deflator)
     return np.array(real), ran_out_age
+
+
+def glide_share(start, end, current_age, retire_age, age):
+    """Stock share at a given age: straight line from start (today) to end (at retirement), then flat."""
+    if end is None:
+        return start
+    if age >= retire_age or retire_age <= current_age:
+        return end
+    return start + (end - start) * (age - current_age) / (retire_age - current_age)
 
 
 def success(paths, **plan):
@@ -124,7 +145,7 @@ def max_safe_spending(paths, target=0.85, **plan):
 
 
 def input_problems(current_age, retire_age, savings, contribution, spending, social_security, stock_share,
-                   tax_rate=0.0, ss_age=None, flex_cut=0.0):
+                   tax_rate=0.0, ss_age=None, flex_cut=0.0, stock_share_end=None, events=()):
     """Check what the user typed. Returns (errors that stop the run, warnings to show)."""
     errors, warnings = [], []
     values = dict(current_age=current_age, retire_age=retire_age, savings=savings, contribution=contribution,
@@ -146,6 +167,12 @@ def input_problems(current_age, retire_age, savings, contribution, spending, soc
         errors.append("Social Security can start between ages 62 and 70.")
     if not 0 <= flex_cut < 1:
         errors.append("Flexible spending cut must be between 0% and 99%.")
+    if stock_share_end is not None and not 0 <= stock_share_end <= 1:
+        errors.append("Stocks at retirement must be between 0% and 100%.")
+    for event_age, amount in events or ():
+        if amount and not current_age <= event_age < END_AGE:
+            errors.append(f"One-time amounts must happen between your current age and {END_AGE - 1}.")
+            break
     if errors:
         return errors, warnings
     if savings == 0 and contribution == 0:

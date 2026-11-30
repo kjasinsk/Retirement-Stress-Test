@@ -13,6 +13,19 @@ import numpy as np
 from stress import END_AGE, FEE, max_safe_spending, run_plan, ss_factor, success
 
 
+def mix_text(plan):
+    """Stock / bond mix in words, including a glide path."""
+    a, b = plan["stock_share"], plan.get("stock_share_end")
+    if b is None:
+        return f"{a:.0%} / {1 - a:.0%}"
+    return f"{a:.0%} stocks today, sliding to {b:.0%} by retirement ({plan['retire_age']}) and after"
+
+
+def events_text(plan):
+    """One-time money in words, e.g. '-$150,000 at 55; +$300,000 at 70' (today's dollars)."""
+    return "; ".join(f"{'+' if x > 0 else '-'}${abs(x):,.0f} at {a}" for a, x in plan.get("events") or ())
+
+
 def summarize_run(paths, plan, target=0.85, haircut=0.0, scenario=None, years=(1928, 2025)):
     real, out = run_plan(paths, **plan)
     safe = max_safe_spending(paths, target=target, **plan)
@@ -53,6 +66,10 @@ def facts_for(r):
             f"${plan['social_security'] * ss_factor(plan['ss_age']):,.0f}"
     if plan.get("flex_cut"):
         facts["Flexible spending: spending cut after a losing year"] = f"{plan['flex_cut']:.0%}"
+    if plan.get("stock_share_end") is not None:
+        facts["Stock / bond mix (glide path)"] = mix_text(plan)
+    if plan.get("events"):
+        facts["One-time money in (+) or out (-), today's dollars"] = events_text(plan)
     if r.get("scenario"):
         facts["Market returns assumed"] = r["scenario"]
     if plan.get("tax_rate"):
@@ -80,7 +97,8 @@ def report_html(r, summary=None, age_rows=None, plans=None):
                 if plan.get("ss_age") is not None else f"retirement ({plan['retire_age']})"),
                ("Flexible spending", f"spend {plan['flex_cut']:.0%} less after a losing year" if plan.get("flex_cut")
                 else "off"),
-               ("Stocks / bonds", f"{plan['stock_share']:.0%} / {1 - plan['stock_share']:.0%}"),
+               ("Stocks / bonds", mix_text(plan)),
+               ("One-time money (today's $)", events_text(plan) or "none"),
                ("Tax rate on withdrawals", f"{plan.get('tax_rate', 0):.0%}"),
                ("Target chance of success", f"{r['target']:.0%}"),
                ("Historical years used", f"{y0}-{y1}"),

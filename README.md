@@ -1,6 +1,6 @@
 # Retirement Stress Test
 
-MGT4160 Final Project. Team: Kaitlyn Jasinski, [teammate], [teammate]
+MGT4170 Final Project. Team: Kaitlyn Jasinski, Ben Thomas, Lilyana Morfino, Afia Owusu
 
 A Shiny for Python app that answers one question for a client and their financial advisor: **how much can I safely spend each year in retirement, and when can I retire?**
 
@@ -19,7 +19,13 @@ An LLM (LangChain + Groq) does three jobs. It turns a plain-English description 
 |---|---|
 | Does the model account for savings between the current age and retirement age? | Yes. **Saving per year until retirement** is added at the start of every year before retiring (rising with inflation) and grows with the same market paths. The **Total put in before retiring** card shows the total and the typical balance at retirement. Example check: a 45-year-old with $600K who retires at 65 goes from a 91% chance of success saving $0 a year to 99% saving $20K a year. |
 | Show histograms of the simulated outcomes so users can see the probabilities. | The **Range of outcomes** tab is a histogram of all 25,000 futures, in % of futures, for either **money left at 95** (futures that ran out shown in red) or **money at retirement**. The 10th, 50th and 90th percentiles are marked, and a line under the chart states the chances in words, e.g. "3% run out of money before 95 · 79% have at least $1M". |
-| Let users adjust the input years (e.g., only 1950+) to see how assumptions about the future change the answer. | The **Historical years to draw from** slider picks any window from 1928 to 2025 (at least 10 years). All 25,000 futures are rebuilt from those years only, and the subtitle names the window used. The **J.P. Morgan 2027 forecast** switch and the **worse future** slider are two more ways to test a different future. |
+| Let users adjust the input years (e.g., only 1950+) to see how assumptions about the future change the answer. | The **Historical years to draw from** slider picks any window from 1928 to 2025 (at least 10 years). All 25,000 futures are rebuilt from those years only, and the subtitle names the window used. The **History windows** tab runs the same plan on 1928+, 1950+, 1970+ and 1990+ side by side, so the effect of that choice is visible in one chart. The **J.P. Morgan 2027 forecast** switch and the **worse future** slider are two more ways to test a different future. |
+
+## Added for the final app
+- **History windows** tab: the same plan on four stretches of history side by side (answers the "maybe only 1950+ is relevant" question in one chart).
+- **Glide path**: optionally lower the stock share in a straight line from today to retirement, like a target-date fund.
+- **One-time money**: one expense (college, a new roof) and one income (house sale, inheritance) at chosen ages.
+- **Chances in words** under the outcomes histogram.
 
 ## What's in the folder
 
@@ -32,7 +38,7 @@ An LLM (LangChain + Groq) does three jobs. It turns a plain-English description 
 | `llm_helpers.py` | The three LLM jobs (parse inputs, write summary, chat turn), the chat guardrail (`clean_changes`) and the number check |
 | `data_pull.py` | Downloads Damodaran returns + CPI inflation (FRED, BLS backup) into `market_history.csv` |
 | `market_history.csv` | Cleaned data, 1928-2025 (so the app never depends on a live download) |
-| `verify.py` | 21 model checks: hand calculation, sanity, Trinity Study, seed stability, history backtests, app engine, J.P. Morgan forecast, chat guardrail |
+| `verify.py` | 23 model checks: hand calculation, sanity, Trinity Study, seed stability, history backtests, app engine, J.P. Morgan forecast, chat guardrail, glide path and one-time money |
 | `eval_ai.py` | AI tests: 20 descriptions with known answers, 20 summaries checked number by number |
 | `www/plotly.min.js` | Chart library served locally (charts work offline) |
 

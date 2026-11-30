@@ -154,6 +154,26 @@ check("Chat: AI input changes are checked and kept in range", got == want and yo
       and len(notes) == 3 and check_numbers("Your chance is now 97%.", {"retire_age": 65}) == [97.0],
       f"{len(want)} valid changes kept, unknown input dropped, out-of-range values fixed; made-up numbers caught")
 
+# 9. Final-app options: glide path and one-time money (hand calculations on flat 0% markets, then direction checks)
+from stress import glide_share
+flat = tuple(np.zeros((1, 3)) for _ in range(3))
+hand, _ = run_plan(flat, current_age=60, retire_age=70, savings=100, contribution=0, spending=0,
+                   social_security=0, stock_share=0.5, events=[(61, 50), (62, -20)])
+want_hand = [100, 100 * 0.995, (100 * 0.995 + 50) * 0.995, ((100 * 0.995 + 50) * 0.995 - 20) * 0.995]
+off_a, off_b = run_plan(saver_paths, **saver), run_plan(saver_paths, **saver, stock_share_end=None, events=())
+check("One-time money: hand calculation and no change when off",
+      np.allclose(hand[:, 0], want_hand) and np.array_equal(off_a[0], off_b[0]),
+      f"$100 -> {hand[-1, 0]:.3f} after +$50 at 61 and -$20 at 62 (expected {want_hand[-1]:.3f}); "
+      f"blank options give identical results")
+glide_ok = [round(glide_share(0.8, 0.4, 58, 63, x), 2) for x in (58, 60, 63, 80)] == [0.8, 0.64, 0.4, 0.4]
+p_out = app_success(saver_paths, **saver, events=[(70, -100_000)])
+p_in = app_success(saver_paths, **saver, events=[(70, 100_000)])
+p_plain = app_success(saver_paths, **saver)
+check("Glide path follows a straight line; one-time money moves success the right way",
+      glide_ok and p_out <= p_plain <= p_in,
+      f"stocks 80% at 58 -> 64% at 60 -> 40% from 63; success {p_out:.1%} (-$100k at 70) <= "
+      f"{p_plain:.1%} <= {p_in:.1%} (+$100k at 70)")
+
 # Record the example client's headline numbers too
 p60 = success_rate(1_200_000, 60_000, 0.6, stocks, bonds, infl, social_security=24_000)
 best = max_safe_spending(1_200_000, 0.6, stocks, bonds, infl, social_security=24_000)

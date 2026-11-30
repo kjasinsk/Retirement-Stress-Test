@@ -17,9 +17,9 @@ import pandas as pd
 from shiny import App, reactive, render, req, ui
 
 import llm_helpers
-from report import facts_for, report_html, summarize_run
+from report import events_text, facts_for, mix_text, report_html, summarize_run
 from stress import (END_AGE, LTCMA, forecast_history, input_problems, make_paths, max_safe_spending, ss_factor,
-                    success)
+                    run_plan, success)
 
 HERE = Path(__file__).parent
 HISTORY = pd.read_csv(HERE / "market_history.csv")
@@ -104,6 +104,13 @@ app_ui = ui.page_sidebar(
         ui.layout_columns(ui.input_numeric("ss", "Social Security per year at 67 ($)", 24_000, step=1_000),
                           ui.input_numeric("ss_age", "Starts at age", 67, min=62, max=70), col_widths=(7, 5)),
         ui.output_ui("ss_note"),
+        ui.div("One-time money (optional, today's $)", class_="section-label"),
+        ui.layout_columns(ui.input_numeric("exp_amt", "One-time expense ($)", 0, min=0, step=10_000),
+                          ui.input_numeric("exp_age", "At age", 60, min=18, max=94), col_widths=(7, 5)),
+        ui.layout_columns(ui.input_numeric("inc_amt", "One-time income ($)", 0, min=0, step=10_000),
+                          ui.input_numeric("inc_age", "At age", 70, min=18, max=94), col_widths=(7, 5)),
+        ui.p("For example college costs or a new roof (expense), or a house sale or inheritance (income). "
+             "Leave at $0 to skip. Amounts are in today's dollars and grow with inflation.", class_="msg-note"),
         ui.div("Portfolio and assumptions", class_="section-label"),
         ui.input_radio_buttons("scenario", "Market returns", {
             "history": "Historical returns",
@@ -122,6 +129,12 @@ app_ui = ui.page_sidebar(
         ui.p(f"The 25,000 futures are built only from years in this window (at least {MIN_WINDOW} years).",
              class_="msg-note"),
         ui.input_slider("stocks", "Stocks in the portfolio (%)", 0, 100, 60, step=5),
+        ui.input_checkbox("glide", "Lower stocks as retirement nears (glide path)", False),
+        ui.panel_conditional(
+            "input.glide",
+            ui.input_slider("glide_end", "Stocks at retirement and after (%)", 0, 100, 40, step=5),
+            ui.p("The stock share moves in a straight line from the slider above (today) to this one (at "
+                 "retirement), then stays there, like a target-date fund.", class_="msg-note")),
         ui.input_slider("target", "Target chance of success (%)", 70, 99, 85),
         ui.input_slider("haircut", "Worse future: cut stock returns by (points per year)", 0.0, 4.0, 0.0, step=0.5),
         ui.input_slider("tax", "Tax rate on withdrawals (%)", 0, 40, 0, step=1),
@@ -153,6 +166,7 @@ app_ui = ui.page_sidebar(
                      ui.output_ui("hist")),
         ui.nav_panel("Spending vs. success", ui.output_ui("curve")),
         ui.nav_panel("Retire earlier/later", ui.output_data_frame("ages")),
+        ui.nav_panel("History windows", ui.output_ui("windows")),
         ui.nav_panel("Social Security", ui.output_ui("ss_timing")),
         ui.nav_panel("Compare plans",
                      ui.layout_columns(
@@ -172,6 +186,14 @@ app_ui = ui.page_sidebar(
             "- **Flexible spending:** after a year when the portfolio lost money, the client spends the chosen "
             "percent less the next year, then goes back to normal. 'Highest safe spending' is the normal level.\n"
             "- **Compare plans:** saves the inputs and results of each run so plans can be shown side by side.\n"
+            "- **History windows:** runs the same plan on futures built from 1928+, 1950+, 1970+ and 1990+ (and the "
+            "slider's window), so you can see how much the answer depends on which past you think is most like the "
+            "future.\n"
+            "- **Glide path (optional):** the stock share moves in a straight line from today's share to the "
+            "'stocks at retirement' share, then stays there, like a target-date fund.\n"
+            "- **One-time money (optional):** one expense and one income at chosen ages, in today's dollars, grown "
+            "with inflation and added or taken at the start of that year (not taxed). If an expense empties the "
+            "savings, that future counts as running out.\n"
             "- **Range of outcomes:** a histogram of all 25,000 futures, showing how much money is left at 95 "
             "(or at retirement). Red is the share of futures where the money ran out.\n"
             "- **Each year:** contributions before retiring; after retiring, spending minus Social Security is "
@@ -235,7 +257,11 @@ def server(input, output, session):
         return dict(current_age=input.age(), retire_age=input.retire_age(), savings=input.savings(),
                     contribution=input.contribution(), spending=input.spending(), social_security=input.ss(),
                     stock_share=input.stocks() / 100, tax_rate=input.tax() / 100,
-                    ss_age=input.ss_age(), flex_cut=input.flex() / 100)
+                    ss_age=input.ss_age(), flex_cut=input.flex() / 100,
+                    stock_share_end=input.glide_end() / 100 if input.glide() else None,
+                    events=tuple((int(a), sign * float(x)) for x, a, sign in
+                                 ((input.exp_amt(), input.exp_age(), -1), (input.inc_amt(), input.inc_age(), 1))
+                                 if x and a is not None))
 
     @reactive.calc
     def checks():
@@ -266,14 +292,17 @@ def server(input, output, session):
         plan["ss_age"] = int(plan["ss_age"])
         y0, y1 = (int(y) for y in input.years())
         history = HISTORY[HISTORY["year"].between(y0, y1)].reset_index(drop=True)
-        scenario = None
+        scenario, ltcma = None, None
         if input.scenario() == "ltcma":
             s_ret, b_ret = (input.ltcma_stocks() or LTCMA["stocks"] * 100), (input.ltcma_bonds() or LTCMA["bonds"] * 100)
             history = forecast_history(history, s_ret / 100, b_ret / 100)
+            ltcma = (s_ret / 100, b_ret / 100)
             scenario = f"J.P. Morgan 2027 LTCMA forecast: U.S. stocks {s_ret:.1f}%, U.S. bonds {b_ret:.1f}% a year"
         paths = make_paths(history, END_AGE - plan["current_age"], stock_haircut=input.haircut() / 100)
-        return summarize_run(paths, plan, target=input.target() / 100, haircut=input.haircut(), scenario=scenario,
-                             years=(y0, y1))
+        r = summarize_run(paths, plan, target=input.target() / 100, haircut=input.haircut(), scenario=scenario,
+                          years=(y0, y1))
+        r["ltcma"] = ltcma
+        return r
 
     @reactive.effect
     def _reset_summary():
@@ -286,6 +315,8 @@ def server(input, output, session):
         worse = f" Stock returns cut by {r['haircut']:.1f} points a year." if r["haircut"] else ""
         worse += f" Withdrawals taxed at {r['plan']['tax_rate']:.0%}." if r["plan"]["tax_rate"] else ""
         worse += f" Spending cut {r['plan']['flex_cut']:.0%} after losing years." if r["plan"]["flex_cut"] else ""
+        worse += f" Glide path: {mix_text(r['plan'])}." if r["plan"].get("stock_share_end") is not None else ""
+        worse += f" One-time money: {events_text(r['plan'])}." if r["plan"].get("events") else ""
         y0, y1 = r["years"]
         basis = (f"{y0}-{y1} history adjusted to J.P. Morgan's 2027 forecast" if r["scenario"]
                  else f"{y0}-{y1} history")
@@ -423,6 +454,48 @@ def server(input, output, session):
         fig.update_yaxes(title="Chance (%)", range=[0, 105])
         return chart(fig)
 
+    @render.ui
+    def windows():
+        """Same plan, futures built from different stretches of history (professor's feedback: 'maybe only 1950+
+        is relevant'). Same 25,000-path setup and seed as the main run, so the user's own window matches the cards."""
+        r = sim()
+        plan = r["plan"]
+        y_user = tuple(int(y) for y in r["years"])
+        spans = [(1928, LAST_YEAR), (1950, LAST_YEAR), (1970, LAST_YEAR), (1990, LAST_YEAR)]
+        if y_user not in spans:
+            spans.append(y_user)
+        rows = []
+        for y0, y1 in spans:
+            h = HISTORY[HISTORY["year"].between(y0, y1)].reset_index(drop=True)
+            if r["ltcma"]:
+                h = forecast_history(h, *r["ltcma"])
+            paths = make_paths(h, END_AGE - plan["current_age"], stock_haircut=r["haircut"] / 100)
+            real, out = run_plan(paths, **plan)
+            rows.append({"Years used": f"{y0}-{y1}", "Chance the money lasts to 95": float(np.mean(np.isnan(out))),
+                         "Left at 95: bad future (10th pct.)": float(np.percentile(real[-1], 10)),
+                         "Left at 95: typical (median)": float(np.percentile(real[-1], 50)),
+                         "yours": (y0, y1) == y_user})
+        df = pd.DataFrame(rows)
+        colors = [GOLD if y else BLUE for y in df["yours"]]
+        fig = go.Figure(go.Bar(y=df["Years used"], x=df["Chance the money lasts to 95"] * 100, orientation="h",
+                               marker_color=colors, text=[f"{v:.1%}" for v in df["Chance the money lasts to 95"]],
+                               textposition="outside", hovertemplate="%{y}: %{x:.1f}%<extra></extra>"))
+        fig.add_vline(x=r["target"] * 100, line_dash="dash", line_color=RED, line_width=1.5)
+        fig.update_xaxes(title="Chance the money lasts to age 95 (%)", range=[0, 108])
+        fig.update_yaxes(autorange="reversed", title=None)
+        lo, hi = df["Chance the money lasts to 95"].min(), df["Chance the money lasts to 95"].max()
+        table = df.drop(columns="yours").assign(**{
+            "Chance the money lasts to 95": lambda d: d["Chance the money lasts to 95"].map("{:.1%}".format),
+            "Left at 95: bad future (10th pct.)": lambda d: d["Left at 95: bad future (10th pct.)"].map("${:,.0f}".format),
+            "Left at 95: typical (median)": lambda d: d["Left at 95: typical (median)"].map("${:,.0f}".format)})
+        return ui.div(
+            ui.p(f"The same plan, with the 25,000 futures built from different stretches of history. Depending on "
+                 f"which years you believe are most like the future, the chance ranges from {lo:.1%} to {hi:.1%}. "
+                 f"Gold is the window on your slider (it matches the cards above); the red dashed line is your "
+                 f"{r['target']:.0%} target.", class_="msg-note"),
+            chart(fig, height=60 + 55 * len(df)),
+            ui.HTML(table.to_html(index=False, classes="table table-sm", border=0)))
+
     @reactive.calc
     def age_rows():
         r = sim()
@@ -496,7 +569,8 @@ def server(input, output, session):
                 "Yearly spending (today's $)": f"${pl['spending']:,.0f}",
                 "Saving per year until retirement": f"${pl['contribution']:,.0f}",
                 "Social Security starts at": f"{pl['ss_age']} (${pl['social_security'] * ss_factor(pl['ss_age']):,.0f}/yr)",
-                "Stocks / bonds": f"{pl['stock_share']:.0%} / {1 - pl['stock_share']:.0%}",
+                "Stocks / bonds": mix_text(pl),
+                "One-time money": events_text(pl) or "none",
                 "Flexible spending cut": f"{pl['flex_cut']:.0%}" if pl["flex_cut"] else "off",
                 "Market returns": ("J.P. Morgan forecast" if r["scenario"] else "History") + f", {y0}-{y1}",
                 "Worse future / tax": (f"-{r['haircut']:.1f} pts" if r["haircut"] else "off") + f" / {pl['tax_rate']:.0%}",
